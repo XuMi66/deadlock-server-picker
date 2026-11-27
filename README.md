@@ -2,7 +2,7 @@
 
 实时看每个 Steam 中继节点的延迟，只放行你要的区，其余用 Windows 防火墙挡掉——匹配就只会落在你留下的地方。
 
-![中文界面](docs/screenshot-zh.png)
+![界面预览](docs/preview-zh.png)
 
 Windows 10 / 11 x64　·　.NET 9 + Avalonia　·　GPL-3.0　·　单文件 exe，免安装
 
@@ -94,13 +94,13 @@ GPL-3.0。分发或修改请遵循该协议。
 
 Pick which Steam relay nodes Deadlock is allowed to match you onto, using Windows Firewall outbound rules. No traffic relay, no process injection, no game file edits — it only touches your local firewall.
 
-![English UI](docs/screenshot-en.png)
+![English UI](docs/preview-en.png)
 
 ## Features
 
 - Live ping for all 33 relays of appid 1422450, measured whether you allow them or not
 - Flags and region labels, sortable by ping
-- Allow-list only: check the nodes you want, hit Apply firewall rules, everything else is blocked
+- Allow-list only: check the nodes you want, hit Apply rules, everything else is blocked
 - Allow all and Reload nodes, one click each
 - Matchmaking hint card plus an estimated online-player figure
 - Runtime zh / en switch, tray resident, single instance
@@ -113,7 +113,7 @@ Right-click → **Run as administrator**. It writes firewall rules, so an unelev
 
 ## How it works
 
-Relay list comes from the Steam SDR directory. Ping is measured live. Checked nodes are allowed through Windows Firewall; unchecked ones get their outbound traffic blocked, so matchmaking can only land on what you allowed.
+The relay list comes from the Steam SDR directory. Ping is measured live. Checked nodes are allowed through Windows Firewall; unchecked ones get their outbound traffic blocked, so matchmaking can only land on what you allowed.
 
 ## Notes on the numbers
 
