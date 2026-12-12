@@ -4,7 +4,7 @@
 
 ![界面预览](docs/preview-zh.png)
 
-Windows 10 / 11 x64　·　.NET 9 + Avalonia　·　GPL-3.0　·　单文件 exe，免安装
+Windows 10 / 11 x64　·　.NET 9 + Avalonia　·　GPL-3.0　·　绿色免安装，解压即用
 
 ---
 
@@ -32,17 +32,19 @@ Deadlock 的匹配由 Steam 分配中继（SDR）节点，玩家没法选。这�
 
 | 文件 | 说明 |
 | --- | --- |
-| `DeadlockServerPicker-zh.exe` | 默认中文界面 |
-| `DeadlockServerPicker-en.exe` | 默认英文界面 |
+| `DeadlockServerPicker-v1.2.0-win64-zh.zip` | 默认中文界面 |
+| `DeadlockServerPicker-v1.2.0-win64-en.zip` | 默认英文界面 |
 
-两个都是自包含单文件，不用装 .NET，下载完直接双击。93MB 是因为把运行时打进去了。
+解压到任意固定目录，双击里面的 `DeadlockServerPicker.exe`。不用装 .NET，运行时随包带着。
+
+> **从 v1.1 升级**：v1.1 是单文件 exe，启动前要先把运行时解包到 `%TEMP%\.net\`。那个目录被系统清理、被安全软件挡住、或者以前用管理员身份跑过一次导致权限只留给管理员时，解包会失败，进程直接退出——也就是“双击没反应”。v1.2.0 改成文件夹版，不再解包，同时启动更快。
 
 GitHub 在部分地区直连较慢，下载卡住可以换个网络或用代理。
 
 ## 怎么用
 
-1. 下载对应语言的 exe，放到一个固定目录（以后更新直接覆盖）
-2. 右键 → **以管理员身份运行**。要写防火墙规则，不提权会失败
+1. 下载对应语言的 zip，解压到一个固定目录（以后更新直接覆盖）
+2. 直接双击 `DeadlockServerPicker.exe`。普通权限就能看延迟、勾选节点，点「应用防火墙规则」时程序会自己申请一次管理员授权
 3. 等延迟刷出来，点「延迟」列头排序
 4. 勾上你想打的节点（比如想只打香港，就只勾 Hong Kong）
 5. 点「应用防火墙规则」
@@ -60,7 +62,7 @@ GitHub 在部分地区直连较慢，下载卡住可以换个网络或用代理�
 
 ## 环境与文件
 
-- Windows 10 / 11 x64，需要管理员权限
+- Windows 10 / 11 x64；应用防火墙规则时需要管理员授权（程序会自己提权）
 - 设置和日志：`%APPDATA%\DeadlockServerPicker\`
 - 单实例运行，重复打开会把已有窗口唤出来
 
@@ -72,7 +74,7 @@ GitHub 在部分地区直连较慢，下载卡住可以换个网络或用代理�
 dotnet publish -c Release -r win-x64 --self-contained true -o publish
 ```
 
-`publish/` 下就是单文件 exe。Debug 构建不带管理员清单，要测防火墙功能请用 Release 或手动提权。
+`publish/` 是“文件夹 + exe”的可分发形态，压成 zip 即可发布。想要单文件版加 `-p:SingleFile=true`，但那样每次启动都要解包到 `%TEMP%`，正是 v1.1 静默打不开的原因。Debug 构建不带管理员清单，要测防火墙功能请用 Release 或手动提权。
 
 ## 已知限制
 
