@@ -28,20 +28,27 @@ public static class SingleInstance
         return true;
     }
 
-    public static void SignalExisting()
+    /// <summary>True when the running copy acknowledged the request.</summary>
+    public static bool SignalExisting()
     {
-        try
+        for (var attempt = 0; attempt < 3; attempt++)
         {
-            using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
-            client.Connect(800);
-            using var writer = new StreamWriter(client);
-            writer.Write("show");
-            writer.Flush();
+            try
+            {
+                using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
+                client.Connect(600);
+                using var writer = new StreamWriter(client);
+                writer.Write("show");
+                writer.Flush();
+                return true;
+            }
+            catch
+            {
+                Thread.Sleep(200);
+            }
         }
-        catch
-        {
-            // the other copy is closing; nothing to do
-        }
+
+        return false;
     }
 
     private static void Listen(Action onActivateRequested)

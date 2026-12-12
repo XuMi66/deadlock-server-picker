@@ -10,4 +10,7 @@ public class AppSettings
     public double LivePingIntervalSeconds { get; set; } = 2.5;
     public double PopulationIntervalSeconds { get; set; } = 60;
     public string Language { get; set; } = string.Empty;
+
+    /// <summary>Pops the user wants blocked; the elevated helper applies exactly this set.</summary>
+    public List<string> DesiredBlockedPops { get; set; } = new();
 }

@@ -14,6 +14,8 @@ public sealed class UiText : ObservableObject
     public string BtnApply => L10n.T("应用防火墙规则", "Apply rules");
     public string BtnReset => L10n.T("全部放行", "Allow all");
     public string BtnRescan => L10n.T("重新获取节点", "Reload nodes");
+    public string BtnOpenLog => L10n.T("打开日志", "Open log");
+    public string BtnRestartAdmin => L10n.T("以管理员身份重启", "Restart as administrator");
     public string LivePing => L10n.T("实时延迟", "Live ping");
 
     public string CardRecommend => L10n.T("匹配推荐", "Matchmaking");

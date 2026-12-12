@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,6 +20,7 @@ public partial class MainWindowViewModel : ObservableObject
     private readonly FirewallService _firewallService = new();
     private readonly LivePingService _pingService = new();
     private readonly SettingsService _settingsService = new();
+    private readonly bool _applyOnly;
     private AppSettings _settings;
     private CancellationTokenSource? _livePingCancellation;
     private CancellationTokenSource? _populationCancellation;
@@ -32,9 +34,11 @@ public partial class MainWindowViewModel : ObservableObject
     private PopulationSnapshot? _lastSnapshot;
     private Dictionary<string, RegionStat>? _lastMerged;
     private string _revision = string.Empty;
+    private string _cacheSuffix = string.Empty;
     private readonly Dictionary<ServerInfo, PingTracker> _pingTrackers = new();
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasNoServers))]
     private ObservableCollection<ServerInfo> servers = new();
 
     [ObservableProperty]
@@ -58,36 +62,79 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty] private bool isAdmin;
     [ObservableProperty] private bool livePingRunning;
 
+    [ObservableProperty] private string emptyTitle = L10n.T("正在读取节点列表…", "Loading the node list…");
+    [ObservableProperty] private string emptyDetail = string.Empty;
+    [ObservableProperty] private bool showAdminHint;
+    [ObservableProperty] private string adminHintText = string.Empty;
+
     public bool CanExecuteCommands => !IsBusy;
 
     public bool HasError => !string.IsNullOrEmpty(ErrorText);
 
-    public MainWindowViewModel()
+    public bool HasNoServers => Servers.Count == 0;
+
+    public MainWindowViewModel(bool applyOnly = false)
     {
+        _applyOnly = applyOnly;
         Log.Init(AppPaths.DataDirectory);
-        Log.Info("Deadlock Server Picker start");
+        Log.Info(applyOnly ? "Deadlock Server Picker start (apply-only)" : "Deadlock Server Picker start");
         _settings = _settingsService.Load();
+        _settings.DesiredBlockedPops ??= new List<string>();
         L10n.Set(L10n.ResolveDefault(AppStartup.Args, _settings.Language));
         L10n.Changed += OnLanguageChanged;
         LivePingEnabled = _settings.LivePingEnabled;
-        _ = InitializeAsync();
+
+        if (!applyOnly)
+        {
+            _ = InitializeAsync();
+        }
+    }
+
+    /// <summary>Runs in the elevated helper process: apply the saved block list, then quit.</summary>
+    public async Task<int> RunApplyOnlyAsync()
+    {
+        try
+        {
+            // 先确认能拿到节点表，再动防火墙：网络有问题时不要先把旧规则删了。
+            var result = await SdrService.FetchAsync(CancellationToken.None);
+            Log.Info("ApplyOnly: nodes=" + result.Servers.Count + (result.FromCache ? " (from cache)" : string.Empty));
+            if (result.Servers.Count == 0)
+            {
+                Log.Error("ApplyOnly: no nodes available, " + result.AttemptLog);
+                return 2;
+            }
+
+            IsAdmin = ElevationService.IsAdministrator();
+            Log.Info("ApplyOnly: IsAdministrator = " + IsAdmin);
+            if (!IsAdmin)
+            {
+                Log.Error("ApplyOnly: not elevated, aborting");
+                return 3;
+            }
+
+            var wanted = new HashSet<string>(_settings.DesiredBlockedPops, StringComparer.OrdinalIgnoreCase);
+            var blockedServers = result.Servers.Where(server => wanted.Contains(server.PopKey)).ToList();
+            var outcome = await _firewallService.ApplyAsync(blockedServers, CancellationToken.None);
+            Log.Info("ApplyOnly done: blocked=" + blockedServers.Count + ", ok=" + outcome.Ok +
+                     (outcome.Error is null ? string.Empty : ", error=" + outcome.Error));
+            return outcome.Ok ? 0 : 3;
+        }
+        catch (Exception exception)
+        {
+            Log.Error("ApplyOnly", exception);
+            return 4;
+        }
     }
 
     private async Task InitializeAsync()
     {
         try
         {
-            IsAdmin = FirewallService.IsAdministrator();
+            IsAdmin = ElevationService.IsAdministrator();
             Log.Info("IsAdministrator = " + IsAdmin);
+            UpdateAdminHint();
 
             await LoadServersAsync(true);
-
-            if (!IsAdmin)
-            {
-                ErrorText = L10n.T(
-                    "当前不是管理员权限：能看到现有屏蔽状态，但改不了防火墙。要应用改动，请右键 → 以管理员身份运行。",
-                    "Not running as administrator: existing block state is visible but the firewall cannot be changed. Right-click → Run as administrator to apply changes.");
-            }
 
             StartLivePing();
             StartPopulationLoop();
@@ -108,24 +155,52 @@ public partial class MainWindowViewModel : ObservableObject
         IsBusy = true;
         try
         {
+            EmptyTitle = L10n.T("正在读取节点列表…", "Loading the node list…");
+            EmptyDetail = string.Empty;
             var result = await SdrService.FetchAsync(CancellationToken.None);
+
             if (result.Servers.Count == 0)
             {
-                StatusText = L10n.T("读取 Steam 节点失败：", "Failed to load Steam nodes: ") + (result.Error ?? L10n.T("返回为空", "empty response"));
-                Log.Error("LoadServers empty " + result.Error);
+                Servers = new ObservableCollection<ServerInfo>();
+                _cacheSuffix = string.Empty;
+                SubtitleText = L10n.T("读取节点失败", "Could not load nodes");
+                EmptyTitle = L10n.T("没能从 Steam 拿到节点列表", "Could not load the Steam node list");
+                EmptyDetail = L10n.T(
+                    "这个列表来自 api.steampowered.com。常见原因：加速器或系统代理把它拦掉了、公司/校园网封锁、杀毒软件拦截、DNS 被污染。换直连或换成手机热点再点一次「重新获取节点」，还是不行就点「打开日志」，日志里有每次尝试的具体报错。",
+                    "The list comes from api.steampowered.com. Usual causes: an accelerator or system proxy blocking it, a corporate/campus firewall, antivirus interception, or poisoned DNS. Try a direct connection or a phone hotspot and press Reload nodes again; if it still fails, open the log — every attempt's error is recorded there.");
+                StatusText = L10n.T("读取 Steam 节点失败", "Failed to load Steam nodes");
+                ErrorText = L10n.T("失败详情：", "Details: ") + FlattenAttempts(result.AttemptLog);
+                Log.Error("LoadServers empty. " + result.AttemptLog.Replace("\r", " ").Replace("\n", " | "));
                 return;
             }
+
+            ErrorText = string.Empty;
+            EmptyTitle = L10n.T("正在读取节点列表…", "Loading the node list…");
+            EmptyDetail = string.Empty;
 
             _pingTrackers.Clear();
             var fresh = new ObservableCollection<ServerInfo>();
             foreach (var server in result.Servers)
             {
+                server.PropertyChanged += OnServerPropertyChanged;
                 fresh.Add(server);
                 _pingTrackers[server] = new PingTracker();
             }
 
             Servers = fresh;
             _revision = result.Revision;
+
+            _cacheSuffix = result.FromCache
+                ? L10n.T("离线缓存 " + FormatCacheTime(result.CacheTime) + "，联网后自动换成最新的",
+                         "offline cache " + FormatCacheTime(result.CacheTime) + ", refreshes when online")
+                : string.Empty;
+
+            if (result.FromCache)
+            {
+                StatusText = L10n.T("当前显示的是上次成功读取的离线缓存，网络恢复后点「重新获取节点」。",
+                    "Showing the last successfully fetched list from disk. Press Reload nodes once the network works.");
+            }
+
             SubtitleText = BuildSubtitle();
 
             await LoadFirewallStateAsync();
@@ -133,15 +208,19 @@ public partial class MainWindowViewModel : ObservableObject
             if (firstRun && !string.IsNullOrEmpty(_settings.LastServerRevision) && _settings.LastServerRevision != result.Revision)
             {
                 Log.Info("Server revision changed: " + _settings.LastServerRevision + " -> " + result.Revision + ", re-applying");
-                await ApplyFirewallAsync();
+                if (IsAdmin) await ApplyFirewallAsync();
             }
             else
             {
                 RefreshEnabledAllIndicator();
             }
 
-            _settings.LastServerRevision = result.Revision;
-            _settingsService.Save(_settings);
+            if (!result.FromCache)
+            {
+                _settings.LastServerRevision = result.Revision;
+                _settingsService.Save(_settings);
+            }
+
             await PingOnceAsync();
         }
         finally
@@ -150,6 +229,12 @@ public partial class MainWindowViewModel : ObservableObject
             UpdateStatus();
         }
     }
+
+    private static string FlattenAttempts(string attemptLog)
+        => attemptLog.Replace("\r", " ").Replace("\n", " | ").Trim();
+
+    private static string FormatCacheTime(DateTimeOffset? time)
+        => time is null ? string.Empty : "(" + time.Value.ToLocalTime().ToString("MM-dd HH:mm") + ")";
 
     private async Task LoadFirewallStateAsync()
     {
@@ -429,7 +514,6 @@ public partial class MainWindowViewModel : ObservableObject
             stat.Players += pair.Value.Players;
         }
 
-
         var playersPerMatch = snapshot.TotalMatches > 0
             ? (double)snapshot.TotalPlayers / snapshot.TotalMatches
             : 11.5;
@@ -502,6 +586,29 @@ public partial class MainWindowViewModel : ObservableObject
         Log.Info("Apply done, blocked=" + blockedServers.Count + ", failed=" + result.Failed.Count);
     }
 
+    /// <summary>Unelevated run: hand the saved block list to a short-lived elevated copy of ourselves.</summary>
+    private async Task ElevateAndApplyAsync()
+    {
+        PersistDesiredBlocked();
+        StatusText = L10n.T("正在请求管理员权限…（会弹一次 UAC）", "Asking for administrator rights… (one UAC prompt)");
+
+        var outcome = await ElevationService.RunApplyElevatedAsync(TimeSpan.FromSeconds(120));
+        if (!outcome.Ok)
+        {
+            ErrorText = L10n.T("没能拿到管理员权限：", "Could not get administrator rights: ") + outcome.Error +
+                        L10n.T("。也可以点「以管理员身份重启」手动提权。", ". You can also press Restart as administrator.");
+            StatusText = L10n.T("应用已取消", "Apply cancelled");
+            return;
+        }
+
+        await LoadFirewallStateAsync();
+        RefreshEnabledAllIndicator();
+        ErrorText = string.Empty;
+        await PingOnceAsync();
+        StatusText = L10n.T("已在管理员权限下应用防火墙规则", "Rules applied by the elevated helper");
+        Log.Info("Elevated apply finished");
+    }
+
     [RelayCommand]
     private async Task Apply()
     {
@@ -509,6 +616,18 @@ public partial class MainWindowViewModel : ObservableObject
         IsBusy = true;
         try
         {
+            if (Servers.Count == 0)
+            {
+                ErrorText = L10n.T("节点列表是空的，先点「重新获取节点」。", "The node list is empty — press Reload nodes first.");
+                return;
+            }
+
+            if (!IsAdmin)
+            {
+                await ElevateAndApplyAsync();
+                return;
+            }
+
             await ApplyFirewallAsync();
             await PingOnceAsync();
         }
@@ -537,6 +656,20 @@ public partial class MainWindowViewModel : ObservableObject
                 if (!ok) ErrorText = L10n.T("删除防火墙规则失败，请检查权限。", "Could not remove firewall rules — check permissions.");
                 else ErrorText = string.Empty;
             }
+            else
+            {
+                _settings.DesiredBlockedPops = new List<string>();
+                _settingsService.Save(_settings);
+                StatusText = L10n.T("正在请求管理员权限…（会弹一次 UAC）", "Asking for administrator rights… (one UAC prompt)");
+                var outcome = await ElevationService.RunApplyElevatedAsync(TimeSpan.FromSeconds(120));
+                if (!outcome.Ok)
+                {
+                    ErrorText = L10n.T("没能拿到管理员权限：", "Could not get administrator rights: ") + outcome.Error;
+                    return;
+                }
+
+                await LoadFirewallStateAsync();
+            }
 
             foreach (var server in Servers)
             {
@@ -544,6 +677,7 @@ public partial class MainWindowViewModel : ObservableObject
                 server.IsEnabled = true;
             }
 
+            PersistDesiredBlocked();
             RefreshEnabledAllIndicator();
             StatusText = L10n.T("已清空所有屏蔽规则，全部节点放行", "All block rules removed; every node is allowed");
             Log.Info("ResetAll done");
@@ -570,6 +704,42 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private void OpenLog()
+    {
+        try
+        {
+            AppPaths.EnsureDataDirectory();
+            if (File.Exists(AppPaths.LogFile))
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + AppPaths.LogFile + "\"") { UseShellExecute = true });
+            }
+            else
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", AppPaths.DataDirectory) { UseShellExecute = true });
+            }
+        }
+        catch (Exception exception)
+        {
+            Log.Error("OpenLog", exception);
+        }
+    }
+
+    [RelayCommand]
+    private void RestartAsAdmin()
+    {
+        PersistDesiredBlocked();
+        var outcome = ElevationService.RestartElevated();
+        if (!outcome.Ok)
+        {
+            ErrorText = L10n.T("提权重启失败：", "Could not restart elevated: ") + outcome.Error;
+            return;
+        }
+
+        Log.Info("Relaunching elevated");
+        App.RequestExit();
+    }
+
+    [RelayCommand]
     private void OpenInfo()
     {
         try
@@ -590,6 +760,33 @@ public partial class MainWindowViewModel : ObservableObject
         UpdateStatus();
     }
 
+    private void OnServerPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(ServerInfo.IsEnabled)) return;
+        RefreshEnabledAllIndicator();
+        PersistDesiredBlocked();
+    }
+
+    private void PersistDesiredBlocked()
+    {
+        try
+        {
+            var blocked = Servers.Where(server => !server.IsEnabled).Select(server => server.PopKey).ToList();
+            if (_settings.DesiredBlockedPops.Count == blocked.Count &&
+                _settings.DesiredBlockedPops.SequenceEqual(blocked, StringComparer.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            _settings.DesiredBlockedPops = blocked;
+            _settingsService.Save(_settings);
+        }
+        catch (Exception exception)
+        {
+            Log.Error("PersistDesiredBlocked", exception);
+        }
+    }
+
     private void RefreshEnabledAllIndicator()
     {
         _suppressEnabledAllSync = true;
@@ -601,11 +798,25 @@ public partial class MainWindowViewModel : ObservableObject
     {
         if (_suppressEnabledAllSync || Servers.Count == 0) return;
         foreach (var server in Servers) server.IsEnabled = value;
+        PersistDesiredBlocked();
         if (!IsBusy && !_initializing) StatusText = L10n.T("勾选已改动，点「应用防火墙规则」后生效。", "Selection changed — press Apply rules to take effect.");
     }
 
+    private void UpdateAdminHint()
+    {
+        ShowAdminHint = !IsAdmin;
+        AdminHintText = ShowAdminHint
+            ? L10n.T(
+                "当前是普通权限运行：看延迟、勾选节点都正常，点「应用防火墙规则」时会单独弹一次管理员授权。",
+                "Running without elevation: latency and selection work normally; pressing Apply rules asks for administrator rights once.")
+            : L10n.T("已以管理员身份运行。", "Running as administrator.");
+    }
+
     private string BuildSubtitle()
-        => L10n.Format("Steam 中继节点 {0} 个 · 服务器版本 {1}", "Steam relay pops: {0} · server revision {1}", Servers.Count, _revision);
+    {
+        var text = L10n.Format("Steam 中继节点 {0} 个 · 服务器版本 {1}", "Steam relay pops: {0} · server revision {1}", Servers.Count, _revision);
+        return string.IsNullOrEmpty(_cacheSuffix) ? text : text + " · " + _cacheSuffix;
+    }
 
     private void OnLanguageChanged()
     {
@@ -617,6 +828,7 @@ public partial class MainWindowViewModel : ObservableObject
 
         if (!string.IsNullOrEmpty(_revision)) SubtitleText = BuildSubtitle();
         if (_lastMerged is not null) UpdateRecommendation(_lastMerged);
+        UpdateAdminHint();
         UpdateStatus();
     }
 

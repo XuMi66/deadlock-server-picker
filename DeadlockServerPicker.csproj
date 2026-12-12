@@ -9,19 +9,22 @@
     <AssemblyName>DeadlockServerPicker</AssemblyName>
     <RootNamespace>DeadlockServerPicker</RootNamespace>
     <ApplicationIcon>Assets\icon.ico</ApplicationIcon>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <DefaultLanguage Condition="'$(DefaultLanguage)' == ''">zh</DefaultLanguage>
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <PublishSingleFile>true</PublishSingleFile>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
-    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <PlatformTarget>x64</PlatformTarget>
     <PublishReadyToRun>false</PublishReadyToRun>
+    <!-- 默认发"文件夹 + exe"：单文件版要先解包到 %TEMP%.net，
+         那个目录被清理、被安全软件挡、或残留 ACL 只给管理员时，程序会静默退出（就是用户说的“打开没反应”）。
+         确实要单文件时加 -p:SingleFile=true。 -->
+    <PublishSingleFile Condition="'$(SingleFile)' == 'true'">true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract Condition="'$(SingleFile)' == 'true'">true</IncludeNativeLibrariesForSelfExtract>
   </PropertyGroup>
 
   <ItemGroup>

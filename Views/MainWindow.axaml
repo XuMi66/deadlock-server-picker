@@ -55,7 +55,8 @@
 
     <Border Grid.Row="2" Margin="0,14,0,0" Background="#111820" BorderBrush="#1F2A37"
             BorderThickness="1" CornerRadius="8" ClipToBounds="True">
-      <DataGrid Name="ServersGrid" ItemsSource="{Binding Servers}"
+      <Grid>
+        <DataGrid Name="ServersGrid" ItemsSource="{Binding Servers}"
                 AutoGenerateColumns="False"
                 GridLinesVisibility="Horizontal"
                 HorizontalGridLinesBrush="#1A2330"
@@ -112,11 +113,32 @@
             </DataGridTemplateColumn.CellTemplate>
           </DataGridTemplateColumn>
         </DataGrid.Columns>
-      </DataGrid>
+        </DataGrid>
+
+        <StackPanel IsVisible="{Binding HasNoServers}" VerticalAlignment="Center" HorizontalAlignment="Center"
+                    MaxWidth="600" Spacing="10" Margin="28">
+          <TextBlock Text="{Binding EmptyTitle}" FontSize="15" FontWeight="SemiBold" Foreground="#EAF1FA"
+                     HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"/>
+          <TextBlock Text="{Binding EmptyDetail}" FontSize="11.5" Foreground="#93A1B5" LineHeight="18"
+                     HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"/>
+          <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center" Margin="0,8,0,0">
+            <Button Command="{Binding RescanCommand}" IsEnabled="{Binding CanExecuteCommands}"
+                    Background="#2FA36B" Foreground="#04120A" FontWeight="SemiBold"
+                    Padding="16,8" CornerRadius="6" Content="{Binding T.BtnRescan}"/>
+            <Button Command="{Binding OpenLogCommand}" Padding="14,8" CornerRadius="6" Content="{Binding T.BtnOpenLog}"/>
+          </StackPanel>
+        </StackPanel>
+      </Grid>
     </Border>
 
     <Grid Grid.Row="3" Margin="0,12,0,0">
-      <StackPanel Spacing="3">
+      <StackPanel Spacing="4">
+        <StackPanel Orientation="Horizontal" Spacing="10" IsVisible="{Binding ShowAdminHint}">
+          <TextBlock Text="{Binding AdminHintText}" FontSize="11" Foreground="#E0B45C"
+                     TextWrapping="Wrap" MaxWidth="700" VerticalAlignment="Center"/>
+          <Button Command="{Binding RestartAsAdminCommand}" Padding="10,3" CornerRadius="5" FontSize="11"
+                  Content="{Binding T.BtnRestartAdmin}" VerticalAlignment="Center"/>
+        </StackPanel>
         <TextBlock Text="{Binding StatusText}" FontSize="11" Foreground="#93A1B5"/>
         <TextBlock Text="{Binding ErrorText}" FontSize="11" Foreground="#F58A92"
                    IsVisible="{Binding HasError}" TextWrapping="Wrap"/>
