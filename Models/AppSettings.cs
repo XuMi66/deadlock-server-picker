@@ -13,4 +13,7 @@ public class AppSettings
 
     /// <summary>Pops the user wants blocked; the elevated helper applies exactly this set.</summary>
     public List<string> DesiredBlockedPops { get; set; } = new();
+
+    /// <summary>Every pop key the user has already seen in the list, used to spot nodes Valve adds later.</summary>
+    public List<string> KnownPops { get; set; } = new();
 }

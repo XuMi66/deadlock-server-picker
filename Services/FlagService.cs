@@ -17,6 +17,10 @@ public static class FlagService
         ("Poland", "Flag_Poland.png"), ("Singapore", "Flag_Singapore.png"), ("South Africa", "Flag_SouthAfrica.png"),
         ("South Korea", "Flag_SouthKorea.png"), ("Spain", "Flag_Spain.png"), ("Sweden", "Flag_Sweden.png"),
         ("United Arab Emirates", "Flag_UAE.png"),
+        // Steam's US pops are named after their datacenter; only a few carry the word "USA".
+        ("Atlanta", "Flag_USA.png"), ("Chicago", "Flag_USA.png"), ("Dallas", "Flag_USA.png"),
+        ("Los Angeles", "Flag_USA.png"), ("Seattle", "Flag_USA.png"), ("Washington", "Flag_USA.png"),
+        ("Sterling", "Flag_USA.png"), ("Wenatchee", "Flag_USA.png"), ("Guam", "Flag_USA.png"),
     };
 
     public static Bitmap? GetFlag(string description)
@@ -26,7 +30,8 @@ public static class FlagService
             if (description.Contains(hint, StringComparison.OrdinalIgnoreCase)) return Load(file);
         }
 
-        return Load("Flag_USA.png");
+        // Guessing a country (the old code always showed the US flag) is worse than showing none.
+        return null;
     }
 
     private static Bitmap Load(string file)

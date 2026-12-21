@@ -77,11 +77,11 @@
             </DataGridTemplateColumn.CellTemplate>
           </DataGridTemplateColumn>
 
-          <DataGridTextColumn Header="{Binding T.ColNode}" Binding="{Binding Name}" Width="*" IsReadOnly="True"/>
+          <DataGridTextColumn Header="{Binding T.ColNode}" Binding="{Binding Name}" SortMemberPath="Name" Width="*" IsReadOnly="True"/>
 
-          <DataGridTextColumn Header="{Binding T.ColRegion}" Binding="{Binding RegionName}" Width="118" IsReadOnly="True"/>
+          <DataGridTextColumn Header="{Binding T.ColRegion}" Binding="{Binding RegionName}" SortMemberPath="RegionName" Width="118" IsReadOnly="True"/>
 
-          <DataGridTemplateColumn Header="{Binding T.ColPing}" Width="110" SortMemberPath="Ping">
+          <DataGridTemplateColumn Header="{Binding T.ColPing}" Width="110" SortMemberPath="SortPing">
             <DataGridTemplateColumn.CellTemplate>
               <DataTemplate>
                 <TextBlock Text="{Binding PingText}" Foreground="{Binding PingBrush}"
@@ -140,6 +140,9 @@
                   Content="{Binding T.BtnRestartAdmin}" VerticalAlignment="Center"/>
         </StackPanel>
         <TextBlock Text="{Binding StatusText}" FontSize="11" Foreground="#93A1B5"/>
+        <TextBlock Text="{Binding NoticeText}" FontSize="11" Foreground="#7FB2E5" FontWeight="SemiBold"
+                   IsVisible="{Binding HasNotice}" TextWrapping="Wrap" MaxWidth="940"
+                   HorizontalAlignment="Left"/>
         <TextBlock Text="{Binding ErrorText}" FontSize="11" Foreground="#F58A92"
                    IsVisible="{Binding HasError}" TextWrapping="Wrap"/>
       </StackPanel>

@@ -6,6 +6,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using DeadlockServerPicker.Localization;
 using DeadlockServerPicker.Models;
 
 namespace DeadlockServerPicker.Services;
@@ -36,7 +37,8 @@ public sealed class FirewallService
         }
     }
 
-    public async Task<HashSet<string>> GetBlockedNamesAsync(CancellationToken cancellationToken)
+    /// <summary>Returns null when the rules could not be read (as opposed to an empty set = no rules).</summary>
+    public async Task<HashSet<string>?> GetBlockedNamesAsync(CancellationToken cancellationToken)
     {
         var script = new StringBuilder();
         script.AppendLine("$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8;");
@@ -47,7 +49,7 @@ public sealed class FirewallService
         if (exitCode != 0)
         {
             Log.Error("Get-NetFirewallRule exit " + exitCode + " " + error);
-            return names;
+            return null;
         }
 
         foreach (var line in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
@@ -80,7 +82,7 @@ public sealed class FirewallService
         if (exitCode != 0 && string.IsNullOrWhiteSpace(output))
         {
             Log.Error("New-NetFirewallRule exit " + exitCode + " " + error);
-            return new FirewallResult { Ok = false, Error = string.IsNullOrWhiteSpace(error) ? "PowerShell 退出码 " + exitCode : error.Trim() };
+            return new FirewallResult { Ok = false, Error = string.IsNullOrWhiteSpace(error) ? L10n.Format("PowerShell 退出码 {0}", "PowerShell exit code {0}", exitCode) : error.Trim() };
         }
 
         var applied = new List<string>();
@@ -135,7 +137,7 @@ public sealed class FirewallService
         try
         {
             using var process = Process.Start(startInfo);
-            if (process is null) return (-1, string.Empty, "无法启动 powershell.exe");
+            if (process is null) return (-1, string.Empty, L10n.T("无法启动 powershell.exe", "Could not start powershell.exe"));
 
             var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
             var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);

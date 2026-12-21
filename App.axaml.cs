@@ -71,9 +71,27 @@ public partial class App : Application
             }
 
             desktop.MainWindow = new MainWindow { DataContext = new MainWindowViewModel() };
+            UpdateTrayText();
+            L10n.Changed += UpdateTrayText;
         }
 
         base.OnFrameworkInitializationCompleted();
+    }
+
+    /// <summary>The tray icon and its menu live in App.axaml, so a language switch has to rewrite them by hand.</summary>
+    private void UpdateTrayText()
+    {
+        var icons = TrayIcon.GetIcons(this);
+        if (icons is null) return;
+        foreach (var icon in icons)
+        {
+            icon.ToolTipText = L10n.T("Deadlock 服务器选取器", "Deadlock Server Picker");
+            if (icon.Menu is not { } menu || menu.Items.Count == 0) continue;
+            if (menu.Items[0] is NativeMenuItem show)
+                show.Header = L10n.T("显示主界面", "Show window");
+            if (menu.Items[^1] is NativeMenuItem exit)
+                exit.Header = L10n.T("退出", "Exit");
+        }
     }
 
     public static void RequestExit()

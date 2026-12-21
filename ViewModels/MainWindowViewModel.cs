@@ -36,6 +36,21 @@ public partial class MainWindowViewModel : ObservableObject
     private string _revision = string.Empty;
     private string _cacheSuffix = string.Empty;
     private readonly Dictionary<ServerInfo, PingTracker> _pingTrackers = new();
+    private int _staleRuleCount;
+    private bool _firewallStateKnown = true;
+    private bool _syncingFirewallState;
+    private string _noticeKind = "none";
+    private List<string> _noticeNewPops = new();
+    private bool _noticeNewPopsDefaultBlocked;
+    private DateTime? _lastUpdatedAt;
+
+    /// <summary>The 33 relay pops v1.2.0 knew about. Anything else on the first 1.3 run is a node Valve added since.</summary>
+    private static readonly HashSet<string> PopsKnownInV120 = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ams", "atl", "bom2", "dfjr", "dfra", "dfw", "dlhr", "dvie", "dxb", "eze", "fra", "gru", "gum",
+        "hkg", "iad", "jnb", "lax", "lhr", "lim", "maa2", "mad", "ord", "par", "scl", "sea", "seo", "sgp",
+        "sto", "sto2", "syd", "tyo", "vie", "waw",
+    };
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasNoServers))]
@@ -57,8 +72,11 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasError))]
     private string errorText = string.Empty;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasNotice))]
+    private string noticeText = string.Empty;
     [ObservableProperty] private bool livePingEnabled = true;
-    [ObservableProperty] private bool isEnabledAll;
+    [ObservableProperty] private bool? isEnabledAll;
     [ObservableProperty] private bool isAdmin;
     [ObservableProperty] private bool livePingRunning;
 
@@ -71,6 +89,8 @@ public partial class MainWindowViewModel : ObservableObject
 
     public bool HasError => !string.IsNullOrEmpty(ErrorText);
 
+    public bool HasNotice => !string.IsNullOrEmpty(NoticeText);
+
     public bool HasNoServers => Servers.Count == 0;
 
     public MainWindowViewModel(bool applyOnly = false)
@@ -80,6 +100,7 @@ public partial class MainWindowViewModel : ObservableObject
         Log.Info(applyOnly ? "Deadlock Server Picker start (apply-only)" : "Deadlock Server Picker start");
         _settings = _settingsService.Load();
         _settings.DesiredBlockedPops ??= new List<string>();
+        _settings.KnownPops ??= new List<string>();
         L10n.Set(L10n.ResolveDefault(AppStartup.Args, _settings.Language));
         L10n.Changed += OnLanguageChanged;
         LivePingEnabled = _settings.LivePingEnabled;
@@ -134,7 +155,7 @@ public partial class MainWindowViewModel : ObservableObject
             Log.Info("IsAdministrator = " + IsAdmin);
             UpdateAdminHint();
 
-            await LoadServersAsync(true);
+            await LoadServersAsync();
 
             StartLivePing();
             StartPopulationLoop();
@@ -150,7 +171,7 @@ public partial class MainWindowViewModel : ObservableObject
         }
     }
 
-    private async Task LoadServersAsync(bool firstRun)
+    private async Task LoadServersAsync()
     {
         IsBusy = true;
         try
@@ -189,6 +210,7 @@ public partial class MainWindowViewModel : ObservableObject
 
             Servers = fresh;
             _revision = result.Revision;
+            RefreshEnabledAllIndicator();
 
             _cacheSuffix = result.FromCache
                 ? L10n.T("离线缓存 " + FormatCacheTime(result.CacheTime) + "，联网后自动换成最新的",
@@ -205,23 +227,67 @@ public partial class MainWindowViewModel : ObservableObject
 
             await LoadFirewallStateAsync();
 
-            if (firstRun && !string.IsNullOrEmpty(_settings.LastServerRevision) && _settings.LastServerRevision != result.Revision)
+            if (!result.FromCache)
             {
-                Log.Info("Server revision changed: " + _settings.LastServerRevision + " -> " + result.Revision + ", re-applying");
-                if (IsAdmin) await ApplyFirewallAsync();
+                var firstEverRun = string.IsNullOrEmpty(_settings.LastServerRevision);
+                var previousKnown = _settings.KnownPops.Count > 0
+                    ? new HashSet<string>(_settings.KnownPops, StringComparer.OrdinalIgnoreCase)
+                    : PopsKnownInV120;
+                var newPops = firstEverRun
+                    ? new List<ServerInfo>()
+                    : result.Servers.Where(server => !previousKnown.Contains(server.PopKey)).ToList();
+                var revisionChanged = !firstEverRun && _settings.LastServerRevision != result.Revision;
+
+                var newPopsDefaultBlocked = false;
+                if (newPops.Count > 0 && AllowListInUse())
+                {
+                    // Someone who already filters nodes should not silently start allowing a pop Valve just added.
+                    newPopsDefaultBlocked = true;
+                    foreach (var server in newPops) server.IsEnabled = false;
+                    PersistDesiredBlocked();
+                    RefreshEnabledAllIndicator();
+                }
+
+                if (revisionChanged || newPops.Count > 0)
+                {
+                    Log.Info("Node table changed: revision " + _settings.LastServerRevision + " -> " + result.Revision +
+                             ", new pops=" + (newPops.Count == 0 ? "(none)" : string.Join(",", newPops.Select(server => server.PopKey))) +
+                             ", default-blocked=" + newPopsDefaultBlocked);
+                    if (IsAdmin && revisionChanged && _firewallStateKnown)
+                    {
+                        await ApplyFirewallAsync();
+                        SetNotice("applied", newPopsDefaultBlocked ? newPops : null);
+                        Log.Info("Server revision changed, re-applied");
+                    }
+                    else
+                    {
+                        SetNotice("pending", newPopsDefaultBlocked ? newPops : null);
+                    }
+                }
+                else
+                {
+                    // A reload must not hide a change the user still has not applied (for example the new
+                    // node that was left unchecked on this very launch).
+                    if (_firewallStateKnown && HasPendingChanges()) SetNotice("unapplied", null);
+                    else ClearNotice();
+                }
+
+                // Only remember the revision once the rules were actually read; otherwise the next launch
+                // would think this table was already handled and skip the automatic re-apply.
+                if (_firewallStateKnown)
+                {
+                    _settings.LastServerRevision = result.Revision;
+                    _settings.KnownPops = result.Servers.Select(server => server.PopKey).ToList();
+                    _settingsService.Save(_settings);
+                }
             }
             else
             {
                 RefreshEnabledAllIndicator();
             }
 
-            if (!result.FromCache)
-            {
-                _settings.LastServerRevision = result.Revision;
-                _settingsService.Save(_settings);
-            }
-
             await PingOnceAsync();
+            SortServersByPing();
         }
         finally
         {
@@ -242,18 +308,44 @@ public partial class MainWindowViewModel : ObservableObject
         try
         {
             var names = await _firewallService.GetBlockedNamesAsync(CancellationToken.None);
-            foreach (var server in Servers)
+            if (names is null)
             {
-                var blocked = names.Contains(FirewallService.RulePrefix + server.Name);
-                server.IsEnabled = !blocked;
-                server.IsBlocked = blocked;
+                _firewallStateKnown = false;
+                Log.Error("Firewall rules could not be read; state unknown");
+                ErrorText = L10n.T(
+                    "读取现有防火墙规则失败，下面显示的屏蔽状态可能不是实际生效的规则。",
+                    "Could not read the existing firewall rules; the states shown below may not match what is actually enforced.");
+                return;
             }
 
-            Log.Info("Firewall rules loaded: " + names.Count + " blocked rules");
+            var expected = new HashSet<string>(
+                Servers.Select(server => FirewallService.RulePrefix + server.Name), StringComparer.OrdinalIgnoreCase);
+            _staleRuleCount = names.Count(name => !expected.Contains(name));
+
+            _syncingFirewallState = true;
+            try
+            {
+                foreach (var server in Servers)
+                {
+                    var blocked = names.Contains(FirewallService.RulePrefix + server.Name);
+                    server.IsEnabled = !blocked;
+                    server.IsBlocked = blocked;
+                }
+            }
+            finally
+            {
+                _syncingFirewallState = false;
+            }
+
+            _firewallStateKnown = true;
+            Log.Info("Firewall rules loaded: " + names.Count + " blocked rules" +
+                     (_staleRuleCount > 0 ? ", " + _staleRuleCount + " stale rule(s)" : string.Empty));
+            PersistDesiredBlocked();
             RefreshEnabledAllIndicator();
         }
         catch (Exception exception)
         {
+            _firewallStateKnown = false;
             Log.Error("LoadFirewallState", exception);
             ErrorText = L10n.T("读取现有防火墙规则失败：", "Failed to read firewall rules: ") + exception.Message;
         }
@@ -267,7 +359,8 @@ public partial class MainWindowViewModel : ObservableObject
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
             foreach (var result in results) ApplyPingResult(result);
-            LastUpdatedText = "延迟 " + DateTime.Now.ToString("HH:mm:ss") + " 更新";
+            _lastUpdatedAt = DateTime.Now;
+            UpdateLastUpdatedText();
         });
     }
 
@@ -388,7 +481,8 @@ public partial class MainWindowViewModel : ObservableObject
                                 ApplyPingResult(result);
                             }
 
-                            LastUpdatedText = "延迟 " + DateTime.Now.ToString("HH:mm:ss") + " 更新";
+                            _lastUpdatedAt = DateTime.Now;
+                            UpdateLastUpdatedText();
 
                             if (!_icmpWarningShown && cycle >= 3 && probed >= 8 && succeeded == 0)
                             {
@@ -503,7 +597,7 @@ public partial class MainWindowViewModel : ObservableObject
         _lastMerged = merged;
         foreach (var pair in snapshot.Regions)
         {
-            var key = RegionMap.FromApiRegion(pair.Key);
+            var key = RegionMap.NormalizeApiRegion(pair.Key);
             if (!merged.TryGetValue(key, out var stat))
             {
                 stat = new RegionStat();
@@ -549,12 +643,21 @@ public partial class MainWindowViewModel : ObservableObject
             return;
         }
 
-        RecommendRegion = RegionMap.DisplayName(leader);
-        var popsInLeader = Servers.Where(server => server.RegionKey == leader).ToList();
-        var blockedOff = popsInLeader.Count > 0 && popsInLeader.All(server => server.IsBlocked);
-        RecommendHint = blockedOff
-            ? L10n.T("人最多，但已被你屏蔽", "Most players, but blocked by you")
-            : L10n.T("人最多，匹配最快", "Most players — fastest queue");
+        RecommendRegion = RegionMap.ApiDisplayName(leader);
+        var hint = L10n.T("对局最多，通常排得更快", "Most matches — usually the fastest queue");
+        var bucket = RegionMap.NodeBucketForApiRegion(leader);
+        if (bucket is not null)
+        {
+            var popsInLeader = Servers.Where(server => server.RegionKey == bucket).ToList();
+            if (popsInLeader.Count > 0 && popsInLeader.All(server => !server.IsEnabled))
+            {
+                hint = popsInLeader.All(server => server.IsBlocked)
+                    ? L10n.T("对局最多，但已被你屏蔽", "Most matches, but blocked by you")
+                    : L10n.T("对局最多，但你已取消勾选", "Most matches, but you unticked them");
+            }
+        }
+
+        RecommendHint = hint;
     }
 
     private async Task ApplyFirewallAsync()
@@ -568,7 +671,31 @@ public partial class MainWindowViewModel : ObservableObject
         var blockedServers = Servers.Where(server => !server.IsEnabled).ToList();
         var result = await _firewallService.ApplyAsync(blockedServers, CancellationToken.None);
 
-        foreach (var server in Servers) server.IsBlocked = !server.IsEnabled;
+        // The script removes every rule of ours and then creates the wanted ones. Read back what actually
+        // exists instead of assuming the selection took effect: a partial failure must stay visible as pending.
+        var names = await _firewallService.GetBlockedNamesAsync(CancellationToken.None);
+        if (names is not null)
+        {
+            var expected = new HashSet<string>(
+                Servers.Select(server => FirewallService.RulePrefix + server.Name), StringComparer.OrdinalIgnoreCase);
+            _staleRuleCount = names.Count(name => !expected.Contains(name));
+            foreach (var server in Servers)
+            {
+                server.IsBlocked = names.Contains(FirewallService.RulePrefix + server.Name);
+            }
+
+            _firewallStateKnown = true;
+        }
+        else
+        {
+            // Could not read the rules back; fall back to the per-rule results.
+            var appliedNames = new HashSet<string>(result.Applied, StringComparer.OrdinalIgnoreCase);
+            foreach (var server in Servers) server.IsBlocked = appliedNames.Contains(server.Name);
+            _firewallStateKnown = false;
+        }
+
+        RefreshEnabledAllIndicator();
+        ClearNotice();
         _ = DiscoverProbeIpsAsync();
 
         if (!result.Ok)
@@ -581,9 +708,10 @@ public partial class MainWindowViewModel : ObservableObject
             ErrorText = string.Empty;
         }
 
+        var appliedBlocked = Servers.Count(server => server.IsBlocked);
         StatusText = L10n.Format("已应用：{0} 个节点屏蔽，{1} 个节点放行", "Applied: {0} blocked, {1} allowed",
-            blockedServers.Count, Servers.Count - blockedServers.Count);
-        Log.Info("Apply done, blocked=" + blockedServers.Count + ", failed=" + result.Failed.Count);
+            appliedBlocked, Servers.Count - appliedBlocked);
+        Log.Info("Apply done, wanted=" + blockedServers.Count + ", applied=" + appliedBlocked + ", failed=" + result.Failed.Count);
     }
 
     /// <summary>Unelevated run: hand the saved block list to a short-lived elevated copy of ourselves.</summary>
@@ -601,9 +729,11 @@ public partial class MainWindowViewModel : ObservableObject
             return;
         }
 
-        await LoadFirewallStateAsync();
-        RefreshEnabledAllIndicator();
         ErrorText = string.Empty;
+        await LoadFirewallStateAsync();
+        if (!_firewallStateKnown) return;
+        RefreshEnabledAllIndicator();
+        ClearNotice();
         await PingOnceAsync();
         StatusText = L10n.T("已在管理员权限下应用防火墙规则", "Rules applied by the elevated helper");
         Log.Info("Elevated apply finished");
@@ -619,6 +749,21 @@ public partial class MainWindowViewModel : ObservableObject
             if (Servers.Count == 0)
             {
                 ErrorText = L10n.T("节点列表是空的，先点「重新获取节点」。", "The node list is empty — press Reload nodes first.");
+                return;
+            }
+
+            if (!_firewallStateKnown)
+            {
+                ErrorText = L10n.T(
+                    "还没读到当前生效的防火墙规则，现在应用可能把已有规则清掉。请先点「重新获取节点」重试。",
+                    "The active firewall rules could not be read, so applying now might wipe existing rules. Press Reload nodes to try again.");
+                return;
+            }
+
+            if (!HasPendingChanges())
+            {
+                ErrorText = string.Empty;
+                SetNotice("nochanges", null);
                 return;
             }
 
@@ -650,25 +795,53 @@ public partial class MainWindowViewModel : ObservableObject
         IsBusy = true;
         try
         {
+            if (_firewallStateKnown && _staleRuleCount == 0 && Servers.All(server => !server.IsBlocked))
+            {
+                // Nothing is blocked on this machine: just tick everything back, no UAC needed.
+                foreach (var server in Servers) server.IsEnabled = true;
+                PersistDesiredBlocked();
+                RefreshEnabledAllIndicator();
+                ClearNotice();
+                Log.Info("ResetAll: no block rules existed, selection reset only");
+                return;
+            }
+
             if (IsAdmin)
             {
                 var ok = await _firewallService.ResetAsync(CancellationToken.None);
-                if (!ok) ErrorText = L10n.T("删除防火墙规则失败，请检查权限。", "Could not remove firewall rules — check permissions.");
-                else ErrorText = string.Empty;
+                if (!ok)
+                {
+                    ErrorText = L10n.T("删除防火墙规则失败，请检查权限。", "Could not remove firewall rules — check permissions.");
+                    Log.Error("ResetAll: Remove-NetFirewallRule failed");
+                    return;
+                }
+
+                ErrorText = string.Empty;
+                _staleRuleCount = 0;
             }
             else
             {
+                var previousDesired = _settings.DesiredBlockedPops.ToList();
                 _settings.DesiredBlockedPops = new List<string>();
                 _settingsService.Save(_settings);
                 StatusText = L10n.T("正在请求管理员权限…（会弹一次 UAC）", "Asking for administrator rights… (one UAC prompt)");
                 var outcome = await ElevationService.RunApplyElevatedAsync(TimeSpan.FromSeconds(120));
                 if (!outcome.Ok)
                 {
+                    _settings.DesiredBlockedPops = previousDesired;
+                    _settingsService.Save(_settings);
                     ErrorText = L10n.T("没能拿到管理员权限：", "Could not get administrator rights: ") + outcome.Error;
                     return;
                 }
 
+                ErrorText = string.Empty;
                 await LoadFirewallStateAsync();
+                if (!_firewallStateKnown) return;
+                if (Servers.Any(server => server.IsBlocked))
+                {
+                    ErrorText = L10n.T("防火墙规则没有全部清掉，请稍后再试一次。", "Not all firewall rules were removed — try again.");
+                    return;
+                }
             }
 
             foreach (var server in Servers)
@@ -679,6 +852,7 @@ public partial class MainWindowViewModel : ObservableObject
 
             PersistDesiredBlocked();
             RefreshEnabledAllIndicator();
+            ClearNotice();
             StatusText = L10n.T("已清空所有屏蔽规则，全部节点放行", "All block rules removed; every node is allowed");
             Log.Info("ResetAll done");
             await PingOnceAsync();
@@ -700,7 +874,7 @@ public partial class MainWindowViewModel : ObservableObject
     {
         if (IsBusy) return;
         ErrorText = string.Empty;
-        await LoadServersAsync(false);
+        await LoadServersAsync();
     }
 
     [RelayCommand]
@@ -763,6 +937,9 @@ public partial class MainWindowViewModel : ObservableObject
     private void OnServerPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName != nameof(ServerInfo.IsEnabled)) return;
+        if (_syncingFirewallState) return;
+        if (_noticeKind == "nochanges") ClearNotice();
+        SelectionChangeNotice();
         RefreshEnabledAllIndicator();
         PersistDesiredBlocked();
     }
@@ -789,17 +966,57 @@ public partial class MainWindowViewModel : ObservableObject
 
     private void RefreshEnabledAllIndicator()
     {
+        var previous = _suppressEnabledAllSync;
         _suppressEnabledAllSync = true;
-        IsEnabledAll = Servers.Count > 0 && Servers.All(server => server.IsEnabled);
-        _suppressEnabledAllSync = false;
+        try
+        {
+            IsEnabledAll = Servers.Count == 0
+                ? false
+                : Servers.All(server => server.IsEnabled)
+                    ? true
+                    : Servers.Any(server => server.IsEnabled) ? null : false;
+        }
+        finally
+        {
+            _suppressEnabledAllSync = previous;
+        }
     }
 
-    partial void OnIsEnabledAllChanged(bool value)
+    partial void OnIsEnabledAllChanged(bool? value)
     {
-        if (_suppressEnabledAllSync || Servers.Count == 0) return;
-        foreach (var server in Servers) server.IsEnabled = value;
+        if (_suppressEnabledAllSync || Servers.Count == 0 || value is null) return;
+
+        // Suppress during the whole loop: each server change refreshes the header checkbox, and without
+        // this the intermediate "mixed" value would call us back and overwrite the user's "check all".
+        var previous = _suppressEnabledAllSync;
+        _suppressEnabledAllSync = true;
+        try
+        {
+            foreach (var server in Servers) server.IsEnabled = value.Value;
+        }
+        finally
+        {
+            _suppressEnabledAllSync = previous;
+        }
+
         PersistDesiredBlocked();
+        RefreshEnabledAllIndicator();
+        if (_noticeKind == "nochanges") ClearNotice();
+        SelectionChangeNotice();
         if (!IsBusy && !_initializing) StatusText = L10n.T("勾选已改动，点「应用防火墙规则」后生效。", "Selection changed — press Apply rules to take effect.");
+    }
+
+    /// <summary>Once the user touches the selection, the "new nodes left unchecked" wording is no longer true.</summary>
+    private void SelectionChangeNotice()
+    {
+        if (_firewallStateKnown && _noticeKind is "pending" or "unapplied" && !HasPendingChanges())
+        {
+            ClearNotice();
+            return;
+        }
+        if (_noticeKind != "pending" || _noticeNewPops.Count == 0 || !_noticeNewPopsDefaultBlocked) return;
+        _noticeNewPopsDefaultBlocked = false;
+        RefreshNotice();
     }
 
     private void UpdateAdminHint()
@@ -814,8 +1031,19 @@ public partial class MainWindowViewModel : ObservableObject
 
     private string BuildSubtitle()
     {
-        var text = L10n.Format("Steam 中继节点 {0} 个 · 服务器版本 {1}", "Steam relay pops: {0} · server revision {1}", Servers.Count, _revision);
+        var revision = FormatRevision(_revision);
+        var text = revision is null
+            ? L10n.Format("Steam 中继节点 {0} 个 · 服务器版本 {1}", "Steam relay pops: {0} · server revision {1}", Servers.Count, _revision)
+            : L10n.Format("Steam 中继节点 {0} 个 · 节点表更新于 {1}", "Steam relay pops: {0} · node table updated {1}", Servers.Count, revision);
         return string.IsNullOrEmpty(_cacheSuffix) ? text : text + " · " + _cacheSuffix;
+    }
+
+    /// <summary>Valve's revision is a Unix timestamp; show a local date, or null when it is something else.</summary>
+    private static string? FormatRevision(string revision)
+    {
+        if (!long.TryParse(revision, out var seconds)) return null;
+        if (seconds < 946684800 || seconds > 4102444800) return null;
+        return DateTimeOffset.FromUnixTimeSeconds(seconds).ToLocalTime().ToString("yyyy-MM-dd");
     }
 
     private void OnLanguageChanged()
@@ -828,6 +1056,9 @@ public partial class MainWindowViewModel : ObservableObject
 
         if (!string.IsNullOrEmpty(_revision)) SubtitleText = BuildSubtitle();
         if (_lastMerged is not null) UpdateRecommendation(_lastMerged);
+        RefreshNotice();
+        UpdateLastUpdatedText();
+        UpdateEmptyTexts();
         UpdateAdminHint();
         UpdateStatus();
     }
@@ -843,10 +1074,147 @@ public partial class MainWindowViewModel : ObservableObject
         var applied = Servers.Count(server => server.IsBlocked);
         var text = L10n.Format("节点 {0} 个 · 放行 {1} 个 · 屏蔽 {2} 个", "{0} nodes · {1} allowed · {2} blocked",
             total, total - blocked, applied);
-        if (blocked != applied) text += L10n.Format("（{0} 个待应用）", " ({0} pending)", blocked - applied);
+        var pending = 0;
+        if (_firewallStateKnown)
+        {
+            foreach (var server in Servers)
+            {
+                if (!server.IsEnabled != server.IsBlocked) pending++;
+            }
+            pending += _staleRuleCount;
+        }
+        if (pending > 0) text += L10n.Format("（{0} 个待应用）", " ({0} pending)", pending);
+        if (!_firewallStateKnown) text += L10n.T(" · 规则状态未知", " · rule state unknown");
         text += IsAdmin ? L10n.T(" · 管理员权限", " · admin") : L10n.T(" · 非管理员运行", " · not elevated");
         if (!LivePingRunning) text += L10n.T(" · 实时延迟已暂停", " · live ping paused");
         StatusText = text;
+    }
+
+    private void UpdateLastUpdatedText()
+    {
+        if (_lastUpdatedAt is null)
+        {
+            LastUpdatedText = string.Empty;
+            return;
+        }
+
+        var time = _lastUpdatedAt.Value.ToString("HH:mm:ss");
+        LastUpdatedText = L10n.T("延迟 " + time + " 更新", "Ping updated at " + time);
+    }
+
+    private void ClearNotice()
+    {
+        _noticeKind = "none";
+        _noticeNewPops = new List<string>();
+        _noticeNewPopsDefaultBlocked = false;
+        NoticeText = string.Empty;
+    }
+
+    /// <summary>
+    /// kind: "nochanges" = nothing pending, "applied" = rules were re-applied automatically after a table
+    /// update, "pending" = table changed but rules were not touched (needs a manual Apply).
+    /// </summary>
+    private void SetNotice(string kind, IEnumerable<ServerInfo>? newPops)
+    {
+        _noticeKind = kind;
+        _noticeNewPops = newPops?.Select(server => server.Name).ToList() ?? new List<string>();
+        _noticeNewPopsDefaultBlocked = _noticeNewPops.Count > 0;
+        RefreshNotice();
+    }
+
+    private void RefreshNotice()
+    {
+        switch (_noticeKind)
+        {
+            case "nochanges":
+                NoticeText = L10n.T(
+                    "没有待应用的改动，防火墙规则已经和勾选一致。",
+                    "Nothing to apply — the firewall already matches your selection.");
+                return;
+            case "unapplied":
+                NoticeText = L10n.T(
+                    "还有改动没有应用到防火墙，点「应用防火墙规则」让改动生效。",
+                    "Some changes have not been applied to the firewall yet — press Apply rules to take effect.");
+                return;
+            case "applied":
+            case "pending":
+                break;
+            default:
+                NoticeText = string.Empty;
+                return;
+        }
+
+        var names = string.Join(L10n.IsEnglish ? ", " : "、", _noticeNewPops);
+        var newText = _noticeNewPops.Count == 0
+            ? string.Empty
+            : _noticeNewPopsDefaultBlocked
+                ? L10n.Format("新增的节点 {0} 已默认不勾选。", "New node(s) {0} were left unchecked by default.", names)
+                : L10n.Format("Steam 节点表新增了 {0}。", "Steam's node table added {0}.", names);
+
+        if (_noticeKind == "applied")
+        {
+            var text = L10n.T(
+                "Steam 节点表已更新，已按当前勾选重新应用防火墙规则。",
+                "Steam's node table changed — rules were re-applied to match your current selection.");
+            NoticeText = newText.Length == 0 ? text : text + (L10n.IsEnglish ? " " : string.Empty) + newText;
+            return;
+        }
+
+        NoticeText = newText.Length == 0
+            ? L10n.T("Steam 节点表有变化，点「应用防火墙规则」让改动生效。",
+                "Steam's node table changed — press Apply rules to take effect.")
+            : L10n.T("Steam 节点表有变化：", "Steam's node table changed: ") + newText +
+              L10n.T("点「应用防火墙规则」让改动生效。", " Press Apply rules to take effect.");
+    }
+
+    /// <summary>Whether this machine already uses the allow-list (some nodes blocked or desired blocked).</summary>
+    private bool AllowListInUse()
+        => _staleRuleCount > 0
+           || Servers.Any(server => server.IsBlocked)
+           || _settings.DesiredBlockedPops.Count > 0;
+
+    private bool HasPendingChanges()
+    {
+        if (!_firewallStateKnown || _staleRuleCount > 0) return true;
+        foreach (var server in Servers)
+        {
+            if (!server.IsEnabled != server.IsBlocked) return true;
+        }
+        return false;
+    }
+
+    private void SortServersByPing()
+    {
+        if (Servers.Count < 2) return;
+        // Insertion sort with Move keeps each move as a single CollectionChanged event, so the DataGrid's
+        // sort arrows still point at the right column.
+        for (var target = 1; target < Servers.Count; target++)
+        {
+            var item = Servers[target];
+            var j = target - 1;
+            while (j >= 0 && Servers[j].SortPing > item.SortPing)
+            {
+                Servers.Move(j, j + 1);
+                j--;
+            }
+        }
+    }
+
+    private void UpdateEmptyTexts()
+    {
+        if (Servers.Count > 0) return;
+        if (EmptyTitle == "还没有节点列表" || EmptyTitle == "No nodes yet")
+        {
+            EmptyTitle = L10n.T("还没有节点列表", "No nodes yet");
+            EmptyDetail = L10n.T(
+                "点右上角「重新获取节点」从 Steam 拉取最新的中继列表。",
+                "Press Reload nodes at the top right to fetch the current relay list from Steam.");
+        }
+        else if (EmptyTitle == "正在读取节点列表…" || EmptyTitle == "Loading the node list…")
+        {
+            EmptyTitle = L10n.T("正在读取节点列表…", "Loading the node list…");
+            EmptyDetail = string.Empty;
+        }
     }
 
     public void Shutdown()

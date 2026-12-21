@@ -10,6 +10,8 @@ public static class RegionMap
     public const string NorthAmerica = "na";
     public const string Europe = "eu";
     public const string SouthAmerica = "sa";
+    /// <summary>Nodes (or API regions) we cannot place in one of the four buckets above.</summary>
+    public const string Other = "other";
 
     public static readonly string[] DisplayOrder = { Asia, NorthAmerica, Europe, SouthAmerica };
 
@@ -21,6 +23,7 @@ public static class RegionMap
         ["fsn"] = (Europe, "中欧", "C. Europe"),
         ["dfra"] = (Europe, "中欧", "C. Europe"),
         ["hel"] = (Europe, "北欧", "N. Europe"),
+        ["dhel"] = (Europe, "北欧", "N. Europe"),
         ["lhr"] = (Europe, "西欧", "W. Europe"),
         ["dlhr"] = (Europe, "西欧", "W. Europe"),
         ["mad"] = (Europe, "南欧", "S. Europe"),
@@ -55,7 +58,7 @@ public static class RegionMap
         ["lim"] = (SouthAmerica, "南美西部", "S. America W."),
     };
 
-    public static string BucketFor(string popKey) => Pops.TryGetValue(popKey, out var value) ? value.Bucket : NorthAmerica;
+    public static string BucketFor(string popKey) => Pops.TryGetValue(popKey, out var value) ? value.Bucket : Other;
 
     public static (string Zh, string En) AreaFor(string popKey)
         => Pops.TryGetValue(popKey, out var value) ? (value.Zh, value.En) : ("未分类", "Other");
@@ -69,15 +72,45 @@ public static class RegionMap
         _ => L10n.T("其他", "Other"),
     };
 
-    public static string FromApiRegion(string? apiRegion)
+    /// <summary>
+    /// Normalises the region string of deadlock-api (matchmaking region_mode) to its own key.
+    /// Only the literal "row" means Rest of World; missing or unknown values become "other".
+    /// </summary>
+    public static string NormalizeApiRegion(string? apiRegion)
     {
         return (apiRegion ?? string.Empty).ToLowerInvariant() switch
         {
+            "row" => "row",
             "europe" => Europe,
-            "russia" => Europe,
             "se_asia" => Asia,
             "s_america" => SouthAmerica,
-            _ => NorthAmerica,
+            "russia" => "russia",
+            "oceania" => "oceania",
+            _ => Other,
         };
     }
+
+    /// <summary>Display name for a deadlock-api matchmaking region key (NOT one of our buckets).</summary>
+    public static string ApiDisplayName(string apiRegionKey) => apiRegionKey switch
+    {
+        "row" => L10n.T("ROW（其他地区）", "ROW (Rest of World)"),
+        Europe => L10n.T("欧服", "Europe"),
+        Asia => L10n.T("东南亚", "SE Asia"),
+        SouthAmerica => L10n.T("南美服", "S. America"),
+        "russia" => L10n.T("俄服", "Russia"),
+        "oceania" => L10n.T("大洋洲", "Oceania"),
+        _ => L10n.T("其他", "Other"),
+    };
+
+    /// <summary>
+    /// The SDR bucket whose nodes are the ones you would block to avoid queuing into this API region.
+    /// Returns null for ROW / Russia / Other: those span several of our buckets, so no single blocking hint.
+    /// </summary>
+    public static string? NodeBucketForApiRegion(string apiRegionKey) => apiRegionKey switch
+    {
+        Europe => Europe,
+        SouthAmerica => SouthAmerica,
+        Asia or "oceania" => Asia,
+        _ => null,
+    };
 }

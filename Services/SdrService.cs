@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using DeadlockServerPicker.Localization;
 using DeadlockServerPicker.Models;
 
 namespace DeadlockServerPicker.Services;
@@ -62,7 +63,7 @@ public static class SdrService
                 var parsed = Parse(json);
                 if (parsed.Servers.Count < 5)
                 {
-                    throw new InvalidOperationException("返回里只有 " + parsed.Servers.Count + " 个节点");
+                    throw new InvalidOperationException(L10n.Format("返回里只有 {0} 个节点", "Only {0} nodes came back", parsed.Servers.Count));
                 }
 
                 SaveCache(json);
@@ -106,7 +107,7 @@ public static class SdrService
     private static string Summarize(StringBuilder log)
     {
         var text = log.ToString().Trim();
-        return string.IsNullOrEmpty(text) ? "没有任何一次请求返回可用数据" : text;
+        return string.IsNullOrEmpty(text) ? L10n.T("没有任何一次请求返回可用数据", "None of the requests returned usable data") : text;
     }
 
     private static HttpClient CreateClient(bool useSystemProxy)
@@ -118,7 +119,7 @@ public static class SdrService
         };
 
         var client = new HttpClient(handler) { Timeout = HttpTimeout };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("DeadlockServerPicker/1.1");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("DeadlockServerPicker/1.3");
         client.DefaultRequestHeaders.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
         return client;
     }

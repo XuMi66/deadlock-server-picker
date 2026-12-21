@@ -21,7 +21,7 @@ public partial class ServerInfo : ObservableObject
     private string probeIp = string.Empty;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(PingText), nameof(PingBrush), nameof(PingTooltip))]
+    [NotifyPropertyChangedFor(nameof(PingText), nameof(PingBrush), nameof(PingTooltip), nameof(SortPing))]
     private int ping = -1;
 
     [ObservableProperty]
@@ -53,6 +53,9 @@ public partial class ServerInfo : ObservableObject
             return IsEstimatedLatency ? "≈" + Ping + " ms" : Ping + " ms";
         }
     }
+
+    /// <summary>Sort key for the ping column: not measured yet sorts like a timeout, timeouts last.</summary>
+    public int SortPing => Ping < 0 ? 9000 : Ping;
 
     public string PingTooltip
     {

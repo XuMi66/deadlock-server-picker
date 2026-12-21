@@ -22,8 +22,8 @@ public sealed class UiText : ObservableObject
     public string CardOnline => L10n.T("当前在线玩家（估算）", "Players online (est.)");
 
     public string RecommendTip => L10n.T(
-        "按 deadlock-api 各区域当前活跃对局占比判断：对局越多的区，排队通常越快。只做相对比较",
-        "Based on the share of live matches per region reported by deadlock-api. More matches usually means a faster queue. Relative comparison only.");
+        "按 deadlock-api 观战列表里当前活跃对局（每次最多 200 场）的区域占比判断，是抽样不是全量：对局越多的区，排队通常越快。只做相对比较",
+        "Based on the regional share of currently active matches in deadlock-api's spectate list (up to 200 per sample). It is a sample, not a full census: more matches usually means a faster queue. Relative comparison only.");
 
     public string OnlineTip => L10n.T(
         "按 deadlock-api 最近 24 小时的对局量 × 平均对局时长 ÷ 一天，再乘每局人数推算，是估算值",

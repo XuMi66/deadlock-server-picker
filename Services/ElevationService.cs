@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Security.Principal;
 using System.Threading.Tasks;
+using DeadlockServerPicker.Localization;
 
 namespace DeadlockServerPicker.Services;
 
@@ -31,7 +32,7 @@ public static class ElevationService
     private static ProcessStartInfo BuildStartInfo(string arguments)
     {
         var exe = Environment.ProcessPath;
-        if (string.IsNullOrWhiteSpace(exe)) throw new InvalidOperationException("无法定位当前程序的路径");
+        if (string.IsNullOrWhiteSpace(exe)) throw new InvalidOperationException(L10n.T("无法定位当前程序的路径", "Could not locate the current program's path"));
 
         return new ProcessStartInfo(exe)
         {
@@ -51,7 +52,7 @@ public static class ElevationService
         try
         {
             using var process = Process.Start(BuildStartInfo(ApplyArgument));
-            if (process is null) return (false, -1, "无法启动管理员进程");
+            if (process is null) return (false, -1, L10n.T("无法启动管理员进程", "Could not start the elevated process"));
 
             using var cancellation = new System.Threading.CancellationTokenSource(timeout);
             try
@@ -60,7 +61,7 @@ public static class ElevationService
             }
             catch (OperationCanceledException)
             {
-                return (false, -1, "管理员进程没有在 " + timeout.TotalSeconds.ToString("0") + " 秒内完成");
+                return (false, -1, L10n.Format("管理员进程没有在 {0} 秒内完成", "The elevated process did not finish within {0} seconds", timeout.TotalSeconds.ToString("0")));
             }
 
             var code = process.ExitCode;
@@ -68,15 +69,15 @@ public static class ElevationService
 
             return (false, code, code switch
             {
-                2 => "管理员进程没拿到节点列表（网络问题），规则没有改动",
-                3 => "管理员进程没能写入防火墙规则",
-                _ => "管理员进程异常退出（退出码 " + code + "）",
+                2 => L10n.T("管理员进程没拿到节点列表（网络问题），规则没有改动", "The elevated process could not fetch the node list (network problem); rules were not changed"),
+                3 => L10n.T("管理员进程没能写入防火墙规则", "The elevated process could not write the firewall rules"),
+                _ => L10n.Format("管理员进程异常退出（退出码 {0}）", "The elevated process exited unexpectedly (exit code {0})", code),
             });
         }
         catch (System.ComponentModel.Win32Exception exception)
         {
             // 1223 = the user pressed "No" on the UAC prompt
-            return (false, -1, exception.NativeErrorCode == 1223 ? "你取消了管理员授权" : exception.Message);
+            return (false, -1, exception.NativeErrorCode == 1223 ? L10n.T("你取消了管理员授权", "You cancelled the administrator prompt") : exception.Message);
         }
         catch (Exception exception)
         {
@@ -90,11 +91,11 @@ public static class ElevationService
         try
         {
             var process = Process.Start(BuildStartInfo(string.Empty));
-            return process is null ? (false, "无法启动管理员进程") : (true, string.Empty);
+            return process is null ? (false, L10n.T("无法启动管理员进程", "Could not start the elevated process")) : (true, string.Empty);
         }
         catch (System.ComponentModel.Win32Exception exception)
         {
-            return (false, exception.NativeErrorCode == 1223 ? "你取消了管理员授权" : exception.Message);
+            return (false, exception.NativeErrorCode == 1223 ? L10n.T("你取消了管理员授权", "You cancelled the administrator prompt") : exception.Message);
         }
         catch (Exception exception)
         {
